@@ -18,6 +18,7 @@ import { BookingPanel } from "@/components/BookingPanel";
 import { DeleteDraftInvoiceDialog } from "@/components/DeleteDraftInvoiceDialog";
 import { DetailGhost } from "@/components/ghost";
 import {
+  AddCustomerEmail,
   INVOICE_DRAFT_EDITOR_ID,
   InvoiceDraftEditor,
   type InvoiceDraftEditorHandle,
@@ -352,6 +353,15 @@ function InvoiceDetail() {
               </>
             ) : null}
           </p>
+          {inv.status !== "draft" &&
+          !customerEmail &&
+          customer.data &&
+          customer.data.status !== "anonymised" &&
+          tenant.can(PERMISSIONS.CUSTOMER_UPDATE) ? (
+            <div className="mt-3 max-w-md">
+              <AddCustomerEmail customer={customer.data} />
+            </div>
+          ) : null}
           <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1 text-sm sm:grid-cols-4">
             <div>
               <dt className="text-xs text-muted-foreground">Issued</dt>
@@ -634,7 +644,9 @@ function InvoiceDetail() {
               </div>
               <div>
                 <p className="text-xs font-medium text-muted-foreground">Bill to</p>
-                <p className="mt-1 font-medium">{inv.billTo.name}</p>
+                <p className="mt-1 font-medium">
+                  {inv.status === "draft" ? customerName : inv.billTo.name}
+                </p>
                 {inv.billTo.email ? (
                   <p className="text-muted-foreground">{inv.billTo.email}</p>
                 ) : null}

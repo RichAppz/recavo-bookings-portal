@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useState, type Ref } from "react";
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useState,
+  type KeyboardEvent,
+  type Ref,
+} from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { CustomerSearchPicker } from "@/components/LinkedRecordDialogs";
@@ -14,9 +22,11 @@ import {
   useCustomerLinkedRecords,
   useCustomers,
   useLinkedRecordDefinition,
+  useUpdateCustomer,
 } from "@/lib/api/hooks";
 import { useUpdateInvoice, type Invoice } from "@/lib/api/invoices";
 import type { Customer } from "@/lib/api/types";
+import { PERMISSIONS } from "@/lib/permissions";
 import { formatMoney } from "@/lib/format";
 import {
   INVOICE_LINE_LIMITS,
@@ -44,6 +54,222 @@ import { cn } from "@/lib/utils";
 
 /** Pasted line breaks become spaces; registrations are upper-cased as they are typed. */
 const formatRecordValue = (raw: string) => upperCaseRegistration(raw.replace(/\r?\n/g, " "));
+
+/** Catches a blank or a missing @ before the API does. */
+function emailProblem(value: string): string | null {
+  const email = value.trim();
+  if (!email) return "Enter an email address";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return "Enter an email address like name@example.com";
+  }
+  return null;
+}
+
+/**
+ * Saves an email onto a client who has none, from the invoice that needs it.
+ * The invoice itself does not store the address until it is issued; sending
+ * reads the client record.
+ */
+export function AddCustomerEmail({
+  customer,
+  onSaved,
+}: {
+  customer: Customer;
+  onSaved?: (customer: Customer) => void;
+}) {
+  const updateCustomer = useUpdateCustomer();
+  const [email, setEmail] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEmail("");
+    setError(null);
+  }, [customer.id]);
+
+  const save = async () => {
+    const problem = emailProblem(email);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setError(null);
+    try {
+      const saved = await updateCustomer.mutateAsync({
+        customerId: customer.id,
+        version: customer.version,
+        body: { email: email.trim() },
+      });
+      setEmail("");
+      toast.success("Email added", { description: "This invoice can now be emailed." });
+      onSaved?.(saved);
+    } catch (err) {
+      if (!(err instanceof ApiError)) return;
+      if (err.isConflict) {
+        setError("This client was updated elsewhere. Reload the invoice and try again.");
+        return;
+      }
+      const field = err.fieldErrors.find(
+        (fe) => fe.field === "email" || fe.field?.endsWith(".email"),
+      );
+      if (field) setError(field.message || "That email address was refused");
+    }
+  };
+
+  return (
+    <div className="grid gap-1.5">
+      <Label htmlFor={`customer-email-${customer.id}`}>Email</Label>
+      <div className="flex items-center gap-2">
+        <Input
+          id={`customer-email-${customer.id}`}
+          type="email"
+          inputMode="email"
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          placeholder="name@example.com"
+          value={email}
+          aria-invalid={Boolean(error)}
+          className={cn("min-w-0", error && "border-destructive")}
+          onChange={(e) => {
+            setEmail(e.target.value);
+            if (error) setError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void save();
+            }
+          }}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          className="shrink-0"
+          disabled={updateCustomer.isPending || email.trim() === ""}
+          onClick={() => void save()}
+        >
+          {updateCustomer.isPending ? "Saving…" : "Add"}
+        </Button>
+      </div>
+      {error ? (
+        <p className="text-xs text-destructive">{error}</p>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          Goes on the client&apos;s record, so this invoice can be emailed.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Corrects the client's name from a draft. The invoice copies this name when it
+ * is issued; issued invoices keep the name they were given.
+ */
+export function CustomerNameEditor({
+  customer,
+  onSaved,
+}: {
+  customer: Customer;
+  onSaved?: (customer: Customer) => void;
+}) {
+  const updateCustomer = useUpdateCustomer();
+  const [firstName, setFirstName] = useState(customer.firstName);
+  const [lastName, setLastName] = useState(customer.lastName ?? "");
+  const [error, setError] = useState<string | null>(null);
+
+  const dirty =
+    firstName.trim() !== customer.firstName || lastName.trim() !== (customer.lastName ?? "");
+
+  const save = async () => {
+    const first = firstName.trim();
+    if (!first) {
+      setError("Enter a first name");
+      return;
+    }
+    setError(null);
+    try {
+      const saved = await updateCustomer.mutateAsync({
+        customerId: customer.id,
+        version: customer.version,
+        body: { firstName: first, lastName: lastName.trim() || null },
+      });
+      toast.success("Name updated");
+      onSaved?.(saved);
+    } catch (err) {
+      if (!(err instanceof ApiError)) return;
+      if (err.isConflict) {
+        setError("This client was updated elsewhere. Reload the invoice and try again.");
+        return;
+      }
+      const field = err.fieldErrors.find(
+        (fe) => fe.field === "firstName" || fe.field === "lastName",
+      );
+      if (field) setError(field.message || "That name was refused");
+    }
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (dirty) void save();
+    }
+  };
+
+  return (
+    <div className="grid gap-1.5">
+      <Label htmlFor={`customer-first-${customer.id}`}>Name</Label>
+      <div className="grid grid-cols-2 gap-2">
+        <Input
+          id={`customer-first-${customer.id}`}
+          value={firstName}
+          autoComplete="off"
+          placeholder="First name"
+          aria-label="First name"
+          aria-invalid={Boolean(error)}
+          className={cn("min-w-0", error && "border-destructive")}
+          onChange={(e) => {
+            setFirstName(e.target.value);
+            if (error) setError(null);
+          }}
+          onKeyDown={onKeyDown}
+        />
+        <Input
+          id={`customer-last-${customer.id}`}
+          value={lastName}
+          autoComplete="off"
+          placeholder="Last name"
+          aria-label="Last name"
+          onChange={(e) => {
+            setLastName(e.target.value);
+            if (error) setError(null);
+          }}
+          onKeyDown={onKeyDown}
+        />
+      </div>
+      {dirty ? (
+        <div className="flex justify-end">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={updateCustomer.isPending}
+            onClick={() => void save()}
+          >
+            {updateCustomer.isPending ? "Saving…" : "Save name"}
+          </Button>
+        </div>
+      ) : null}
+      {error ? (
+        <p className="text-xs text-destructive">{error}</p>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          The invoice uses this name when you issue it.
+        </p>
+      )}
+    </div>
+  );
+}
 
 /**
  * Edit a draft's lines, due date, notes and customer. The API recomputes totals
@@ -80,6 +306,7 @@ export function InvoiceDraftEditor({
   const customers = useCustomers();
   const currentCustomer = useCustomer(invoice.customerId);
   const tenant = useTenant();
+  const canUpdateCustomer = tenant.can(PERMISSIONS.CUSTOMER_UPDATE);
 
   // The record(s) the invoice is about (vehicle, pet…) — one row each, so two cars
   // done in one visit go on one document. Labelled with the business's own term;
@@ -288,10 +515,27 @@ export function InvoiceDraftEditor({
               setCustomerId(c.id);
             }}
           />
+          {selectedCustomer &&
+          canUpdateCustomer &&
+          selectedCustomer.status !== "anonymised" &&
+          !disabled ? (
+            <CustomerNameEditor
+              key={selectedCustomer.id}
+              customer={selectedCustomer}
+              onSaved={(saved) => setPickedCustomer(saved)}
+            />
+          ) : null}
           {selectedCustomer && !selectedCustomer.emailNormalised ? (
-            <p className="text-xs text-warning-foreground">
-              This client has no email address, so the invoice can be issued but not emailed.
-            </p>
+            canUpdateCustomer && selectedCustomer.status !== "anonymised" && !disabled ? (
+              <AddCustomerEmail
+                customer={selectedCustomer}
+                onSaved={(saved) => setPickedCustomer(saved)}
+              />
+            ) : (
+              <p className="text-xs text-warning-foreground">
+                This client has no email address, so the invoice can be issued but not emailed.
+              </p>
+            )
           ) : null}
         </div>
 
